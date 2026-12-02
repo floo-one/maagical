@@ -95,6 +95,18 @@ final class FileTranscriptions {
         get { UserDefaults.standard.bool(forKey: "fileTranscription.summarize") }
         set { UserDefaults.standard.set(newValue, forKey: "fileTranscription.summarize") }
     }
+    /// BCP-47 tag, "" = detect automatically. Falls back to Dictation's language or German:
+    /// calls detected as English came back with German names mangled.
+    var lastLanguage: String {
+        get {
+            TranscriptionHints.resolvedFileLanguage(
+                stored: UserDefaults.standard.string(forKey: "fileTranscription.language"),
+                dictationLanguage: preferences.dictationLanguageTag)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "fileTranscription.language") }
+    }
+    /// How many vocabulary terms ride along, for the options window.
+    var vocabularyCount: Int { preferences.vocabularyTerms.count }
     var lastCopy: Bool {
         get { UserDefaults.standard.object(forKey: "fileTranscription.copy") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "fileTranscription.copy") }
@@ -140,15 +152,21 @@ final class FileTranscriptions {
     func cancelPending() { pending = nil }
 
     /// The options window's Transcribe button.
-    func start(kind: FileTranscriptionJob.Kind, speakers: Int?, multichannel: Bool, summarize: Bool, copy: Bool) {
+    func start(kind: FileTranscriptionJob.Kind, speakers: Int?, multichannel: Bool, language: String, context: String,
+               summarize: Bool, copy: Bool) {
         guard let pending else { return }
         lastKind = kind
+        lastLanguage = language
         lastSummarize = summarize
         lastCopy = copy
         copyWhenDone = copy
         let request = FileTranscriptionJob.Request(
             file: pending.url, kind: kind,
-            options: FileTranscriptionOptions(speakers: kind == .call ? speakers : nil, multichannel: kind == .call && multichannel),
+            options: FileTranscriptionOptions(
+                speakers: kind == .call ? speakers : nil,
+                language: language.isEmpty ? nil : language,
+                multichannel: kind == .call && multichannel,
+                terms: TranscriptionHints.terms(context: context, vocabulary: preferences.vocabularyTerms)),
             summarize: summarize && canSummarize)
         self.pending = nil
         guard job.start(request) else { return }
@@ -252,6 +270,8 @@ struct TranscribeFileView: View {
     @State private var kind: FileTranscriptionJob.Kind = .call
     @State private var speakers: Int = 0          // 0 = detect automatically
     @State private var multichannel = true
+    @State private var language = "de-DE"
+    @State private var context = ""
     @State private var summarize = false
     @State private var copy = true
 
@@ -272,8 +292,13 @@ struct TranscribeFileView: View {
         .animation(.default, value: kind)
         .onAppear {
             kind = files.lastKind
+            language = files.lastLanguage
+            context = ""
             summarize = files.lastSummarize && files.canSummarize
             copy = files.lastCopy
+        }
+        .onChange(of: files.pending?.url) {
+            context = ""
         }
     }
 
@@ -311,6 +336,17 @@ struct TranscribeFileView: View {
                 Text(kind == .call ? "Labels who said what, with timestamps." : "One text with timestamps, no speaker labels.")
                     .foregroundStyle(.secondary)
             }
+            Section {
+                Picker("Language", selection: $language) {
+                    Text("Detect automatically").tag("")
+                    ForEach(ModelOptions.fileTranscriptionLanguages) { Text($0.name).tag($0.id) }
+                }
+                TextField("Names to expect", text: $context, prompt: Text("Keller & Partner, Frau Stürmer"), axis: .vertical)
+                    .lineLimit(1...3)
+            } footer: {
+                Text(vocabularyFooter)
+                    .foregroundStyle(.secondary)
+            }
             Section("After transcribing") {
                 Toggle(isOn: $summarize) {
                     Text("Summary and action items")
@@ -329,7 +365,7 @@ struct TranscribeFileView: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Transcribe") {
                     files.start(kind: kind, speakers: speakers == 0 ? nil : speakers, multichannel: multichannel,
-                                summarize: summarize, copy: copy)
+                                language: language, context: context, summarize: summarize, copy: copy)
                     close(cancel: false)
                 }
                 .keyboardShortcut(.defaultAction)
@@ -339,11 +375,19 @@ struct TranscribeFileView: View {
         }
     }
 
+    private var vocabularyFooter: String {
+        switch files.vocabularyCount {
+        case 0: "Names, companies and terms, comma separated, so they are spelled right."
+        case 1: "Names, companies and terms, comma separated. Your 1 saved term is added."
+        case let count: "Names, companies and terms, comma separated. Your \(count) saved terms are added."
+        }
+    }
+
     private var height: CGFloat {
         guard let pending = files.pending else { return 300 }
         switch kind {
-        case .memo: return 430
-        case .call: return pending.info.channels == 2 ? 560 : 500
+        case .memo: return 590
+        case .call: return pending.info.channels == 2 ? 720 : 660
         }
     }
 

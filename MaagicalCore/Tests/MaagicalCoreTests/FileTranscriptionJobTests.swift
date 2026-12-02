@@ -12,15 +12,18 @@ private final class ScriptedPieces: PieceTranscriber, @unchecked Sendable {
     private let fallback: Step
     private var _calls = 0
     var calls: Int { lock.withLock { _calls } }
+    private var _sent: [(language: String?, prompt: String?)] = []
+    var sent: [(language: String?, prompt: String?)] { lock.withLock { _sent } }
 
     init(_ steps: [Step] = [], default fallback: @escaping Step = { n in [WhisperSegment(start: 1, end: 2, text: "Teil \(n).", noSpeechProbability: 0.02)] }) {
         self.steps = steps
         self.fallback = fallback
     }
 
-    func transcribeSegments(_ audio: RecordedAudio, language: String?) async throws -> [WhisperSegment] {
+    func transcribeSegments(_ audio: RecordedAudio, language: String?, prompt: String?) async throws -> [WhisperSegment] {
         let (n, step) = lock.withLock { () -> (Int, Step) in
             _calls += 1
+            _sent.append((language, prompt))
             return (_calls, steps.isEmpty ? fallback : steps.removeFirst())
         }
         return try await step(n)
@@ -142,6 +145,30 @@ struct FileTranscriptionJobTests {
         #expect(scribe.options == [.init(speakers: 2, language: "de", multichannel: false)], "multichannel only for 2-channel files")
         #expect(try h.store.load(f.transcript.id) == f.transcript)
         #expect(h.saved.map(\.id) == [f.transcript.id])
+    }
+
+    @Test func callsSendTheLanguageAndTermsToScribe() async throws {
+        let scribe = FakeWholeFile(.success(twoSpeakers))
+        let h = Harness(engines: .init(pieces: nil, call: scribe, onDevice: nil, summarizer: nil))
+        _ = await h.run(.call, options: .init(language: "de-DE", terms: ["Keller & Partner"]))
+        #expect(scribe.options.first?.language == "de-DE")
+        #expect(scribe.options.first?.terms == ["Keller & Partner"])
+        #expect(h.finished?.transcript.language == "de-DE")
+    }
+
+    @Test func memoPiecesSendTheLanguageAndTheTermsAsPrompt() async throws {
+        let groq = ScriptedPieces()
+        let h = Harness(engines: .init(pieces: groq, call: nil, onDevice: nil, summarizer: nil))
+        _ = await h.run(.memo, options: .init(language: "de-DE", terms: ["Keller & Partner", "Frau Stürmer"]))
+        #expect(groq.sent.count == 3)
+        #expect(groq.sent.allSatisfy { $0.language == "de-DE" && $0.prompt == "Keller & Partner, Frau Stürmer" })
+    }
+
+    @Test func memoPiecesWithoutTermsSendNoPrompt() async throws {
+        let groq = ScriptedPieces()
+        let h = Harness(engines: .init(pieces: groq, call: nil, onDevice: nil, summarizer: nil))
+        _ = await h.run(.memo)
+        #expect(groq.sent.allSatisfy { $0.language == nil && $0.prompt == nil })
     }
 
     @Test func stereoCallsAskForChannels() async throws {

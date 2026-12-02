@@ -55,6 +55,15 @@ struct ScribeTranscriberTests {
         #expect(try leftovers().isEmpty, "the multipart body file is deleted after the upload")
     }
 
+    @Test func termsGoAsOneKeytermsFieldEach() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        http.body = scribeBody([])
+        _ = try await scribe().transcribe(file: try audioFile(), options: FileTranscriptionOptions(terms: ["Keller & Partner", "GLE"]))
+        let body = String(decoding: http.requests[0].httpBody!, as: UTF8.self)
+        #expect(body.contains("name=\"keyterms\"\r\n\r\nKeller & Partner\r\n"))
+        #expect(body.contains("name=\"keyterms\"\r\n\r\nGLE\r\n"))
+    }
+
     @Test func detectSpeakersAndLanguageSendsNeitherField() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         http.body = scribeBody([])

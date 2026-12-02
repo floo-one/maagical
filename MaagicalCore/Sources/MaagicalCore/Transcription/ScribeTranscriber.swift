@@ -79,6 +79,8 @@ public final class ScribeTranscriber: FileTranscriber {
         if let speakers = options.speakers { fields.append(("num_speakers", String(speakers))) }
         if let language = options.language.flatMap(OpenAITranscriber.isoLanguage) { fields.append(("language_code", language)) }
         if options.multichannel && channels >= 2 { fields.append(("use_multi_channel", "true")) }
+        // A list field goes as one form field per term (checked against the live API 2026-11-06).
+        fields += TranscriptionHints.scribeKeyterms(options.terms).map { ("keyterms", $0) }
         return fields
     }
 

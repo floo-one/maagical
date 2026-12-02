@@ -494,11 +494,15 @@ public struct FileTranscriptionOptions: Sendable, Equatable {
     public var language: String?
     /// Label channel 0 and 1 instead of guessing voices (eng review D7).
     public var multichannel: Bool
+    /// Names and words to expect, most important first (TranscriptionHints): Scribe key terms,
+    /// the Whisper prompt.
+    public var terms: [String]
 
-    public init(speakers: Int? = nil, language: String? = nil, multichannel: Bool = false) {
+    public init(speakers: Int? = nil, language: String? = nil, multichannel: Bool = false, terms: [String] = []) {
         self.speakers = speakers
         self.language = language
         self.multichannel = multichannel
+        self.terms = terms
     }
 }
 
@@ -509,7 +513,14 @@ public protocol FileTranscriber: Sendable {
 
 /// The memo engine's per-piece call (design D5): Groq Whisper through OpenAITranscriber.
 public protocol PieceTranscriber: Sendable {
-    func transcribeSegments(_ audio: RecordedAudio, language: String?) async throws -> [WhisperSegment]
+    /// `prompt` spells names the model should expect (TranscriptionHints.whisperPrompt).
+    func transcribeSegments(_ audio: RecordedAudio, language: String?, prompt: String?) async throws -> [WhisperSegment]
+}
+
+extension PieceTranscriber {
+    public func transcribeSegments(_ audio: RecordedAudio, language: String?) async throws -> [WhisperSegment] {
+        try await transcribeSegments(audio, language: language, prompt: nil)
+    }
 }
 
 extension OpenAITranscriber: PieceTranscriber {}
