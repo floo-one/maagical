@@ -25,7 +25,11 @@ struct SmartReadPane: View {
             Section {
                 InheritingVoicePicker(voiceID: $prefs.smartReadVoiceID, readVoiceID: container.presets.defaultPreset.elevenLabsVoiceID)
                 InheritingModelPicker(title: "Voice model", options: ModelOptions.voice, selection: $prefs.smartReadVoiceModel, readModel: prefs.voiceModel)
-                SpeedSlider(speed: $prefs.smartReadSpeed)
+                SpeedSlider(
+                    speed: $prefs.smartReadSpeed,
+                    onPreview: { container.previewSpeed($0, for: .smartRead) },
+                    onCommit: { container.setSmartReadSpeed($0) }
+                )
                 InheritingDevicePicker(devices: speakers, selection: $prefs.smartReadSpeaker)
             } header: {
                 Text("Speaking")

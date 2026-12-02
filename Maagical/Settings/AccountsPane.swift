@@ -14,14 +14,29 @@ struct AccountsPane: View {
     var body: some View {
         Form {
             PaneHeader(.accounts, subtitle: "Every key and sign-in in one place, kept in your Keychain.")
+            if container.keyHealth.hasFailures {
+                failureBanner
+            }
             Section("API keys") {
                 keyField("ElevenLabs", hint: "Used by Read and Smart Read", text: $elevenLabs, key: .elevenLabs)
                 keyField("Anthropic", hint: "Used by Smart Read", text: $anthropic, key: .anthropic)
                 keyField("Groq", hint: "Used by Dictation", text: $groq, key: .groq)
                 HStack {
-                    if saved { Text("Saved").foregroundStyle(.secondary) }
+                    if container.keyHealth.isCheckingAny {
+                        ProgressView().controlSize(.small)
+                        Text("Checking keys…").foregroundStyle(.secondary)
+                    } else if saved {
+                        Text("Saved").foregroundStyle(.secondary)
+                    }
                     if let error { Text(error).foregroundStyle(.red) }
                     Spacer()
+                    Button("Test Keys") {
+                        if container.secrets.read(.elevenLabs) != nil {
+                            container.catalogs.refresh()
+                        }
+                        Task { await container.validateKeys([.anthropic, .groq]) }
+                    }
+                    .disabled(container.keyHealth.isCheckingAny || !hasAnyStoredKey)
                     Button("Save Keys") { save() }
                         .keyboardShortcut(.defaultAction)
                 }
@@ -36,28 +51,127 @@ struct AccountsPane: View {
         }
     }
 
-    private func keyField(_ service: String, hint: String, text: Binding<String>, key: SecretKey) -> some View {
-        LabeledContent {
-            HStack {
-                SecureField(service, text: text, prompt: Text("API key"))
-                    .labelsHidden()
-                Image(systemName: container.secrets.read(key) != nil ? "checkmark.circle.fill" : "circle.dashed")
-                    .foregroundStyle(container.secrets.read(key) != nil ? .green : .secondary)
+    private var hasAnyStoredKey: Bool {
+        SecretKey.apiKeys.contains { container.secrets.read($0) != nil }
+    }
+
+    private var failureBanner: some View {
+        Section {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white, .red)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(container.keyHealth.headline)
+                        .font(.headline)
+                        .foregroundStyle(.red)
+                    ForEach(container.keyHealth.failedKeys) { failure in
+                        Text("\(failure.key.displayName): \(failure.reason) (\(failure.key.usedBy))")
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
             }
-        } label: {
-            Text(service)
-            Text(hint)
+            .padding(.vertical, 4)
+        }
+        .listRowBackground(Color.red.opacity(0.10))
+    }
+
+    private func keyField(_ service: String, hint: String, text: Binding<String>, key: SecretKey) -> some View {
+        let state = container.keyHealth.state(for: key)
+        return VStack(alignment: .leading, spacing: 6) {
+            LabeledContent {
+                HStack(spacing: 8) {
+                    SecureField(service, text: text, prompt: Text("API key"))
+                        .labelsHidden()
+                    statusBadge(for: key, state: state)
+                }
+            } label: {
+                Text(service)
+                Text(hint)
+            }
+            if case .failed(let failure) = state {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                    Text(failure.reason)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if key == .elevenLabs, case .limited(let note) = container.catalogs.voicesState {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusBadge(for key: SecretKey, state: KeyCheckState) -> some View {
+        switch state {
+        case .checking:
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 16, height: 16)
+                .help("Checking \(key.displayName) key…")
+        case .failed(let failure):
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.white, .red)
+                .help(failure.reason)
+                .accessibilityLabel("\(key.displayName) key failed: \(failure.reason)")
+        case .valid:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+                .help("\(key.displayName) key verified")
+                .accessibilityLabel("\(key.displayName) key verified")
+        case .unchecked:
+            if container.secrets.read(key) != nil {
+                Image(systemName: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+                    .help("\(key.displayName) key saved (not tested yet)")
+                    .accessibilityLabel("\(key.displayName) key saved")
+            } else {
+                Image(systemName: "circle.dashed")
+                    .foregroundStyle(.secondary)
+                    .help("No \(key.displayName) key saved")
+                    .accessibilityLabel("No \(key.displayName) key saved")
+            }
         }
     }
 
     private func save() {
+        let entries: [(SecretKey, String)] = [
+            (.elevenLabs, elevenLabs),
+            (.anthropic, anthropic),
+            (.groq, groq),
+        ]
+        var toValidate: [SecretKey] = []
         do {
-            try container.secrets.write(elevenLabs, for: .elevenLabs)
-            try container.secrets.write(anthropic, for: .anthropic)
-            try container.secrets.write(groq, for: .groq)
+            for (key, raw) in entries {
+                let previous = container.secrets.read(key)
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                try container.secrets.write(trimmed, for: key)
+                if trimmed.isEmpty {
+                    container.keyHealth.clear(key)
+                } else if trimmed != previous || container.keyHealth.failures[key] != nil {
+                    container.keyHealth.clear(key)
+                    toValidate.append(key)
+                }
+            }
             saved = true
             error = nil
+            // RemoteCatalogs validates the ElevenLabs key as part of loading voices, avoiding a duplicate request.
             container.catalogs.refresh()
+            let nonElevenLabs = toValidate.filter { $0 != .elevenLabs }
+            if !nonElevenLabs.isEmpty {
+                Task { await container.validateKeys(nonElevenLabs) }
+            }
         } catch {
             self.error = "Could not save: \(error.localizedDescription)"
         }

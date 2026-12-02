@@ -152,4 +152,26 @@ struct PanelStateTests {
         #expect(HoldTip.shows(tapsSoFar: 3, hasHeld: false) == false)
         #expect(HoldTip.shows(tapsSoFar: 0, hasHeld: true) == false)
     }
+
+    @Test func failedKeysShowProminentFailureCardWithFixInAccounts() {
+        let anthropicFail = KeyFailure(key: .anthropic, reason: "Invalid API key")
+        let card = PanelState(.init(readError: readFailed, failedKeys: [anthropicFail])).top.card
+        #expect(card?.title == "Anthropic key failed")
+        #expect(card?.tone == .failure)
+        #expect(card?.actions == [.openAccounts, .read(.readOriginal)], "keeps Read original alongside Fix in Accounts")
+
+        let groqFail = KeyFailure(key: .groq, reason: "Invalid key")
+        let groqCard = PanelState(.init(dictationError: pasteFailed, failedKeys: [groqFail])).top.card
+        #expect(groqCard?.title == "Groq key failed")
+        #expect(groqCard?.actions == [.openAccounts, .dictation(.retry)])
+
+        // Running activity and permissions still take priority above key failures.
+        #expect(PanelState(.init(readState: .speaking, failedKeys: [anthropicFail])).top.card?.title == "Speaking")
+        #expect(PanelState(.init(accessibilityTrusted: false, failedKeys: [anthropicFail])).top.card?.title == "Allow Accessibility access")
+
+        // Multiple failed keys summarize cleanly.
+        let both = PanelState(.init(failedKeys: [KeyFailure(key: .elevenLabs, reason: "Bad"), anthropicFail])).top.card
+        #expect(both?.title == "2 API keys failed")
+        #expect(both?.actions == [.openAccounts])
+    }
 }

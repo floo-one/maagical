@@ -16,6 +16,8 @@ final class AppContainer {
     let preferences: Preferences
     let presets: AppPresetStore
     let secrets: KeychainSecretsStore
+    /// Tracks API key authentication failures across reads, dictation, file transcription, and Accounts.
+    let keyHealth = KeyHealth()
     let voices: SystemVoiceCatalog
     let session: ReadSession
     let dictation: DictationSession
@@ -82,12 +84,18 @@ final class AppContainer {
     @ObservationIgnored private let media = MediaPause()
     /// Another app holding secure keyboard input blocks every shortcut; the icon and panel say so.
     let secureInput = SecureInputWatch()
+    /// Plain unmetered HTTP client for zero-token API key validation pings.
+    @ObservationIgnored private let validationHTTP = URLSessionHTTPClient()
+    @ObservationIgnored private let keyErrorSound: NSSound?
 
     init() {
         let imported = LegacyMigration.runIfNeeded()
         ShortcutMigration.runIfNeeded()
         showsRenameNotice = RenameNotice.decideAtLaunch()
         SystemVoiceCatalog.preload()
+        let keyErrorSound = NSSound(named: "Basso")
+        keyErrorSound?.volume = 0.45
+        self.keyErrorSound = keyErrorSound
         let preferences = Preferences()
         let presets = AppPresetStore()
         let secrets = KeychainSecretsStore()
@@ -95,7 +103,24 @@ final class AppContainer {
         self.presets = presets
         self.secrets = secrets
         voices = SystemVoiceCatalog()
+        let keyHealth = self.keyHealth
+        keyHealth.onNewFailure = { [keyErrorSound] _ in
+            keyErrorSound?.stop()
+            keyErrorSound?.play()
+        }
+        let reportKeyFailure: @MainActor (SecretKey, String) -> Void = { key, reason in
+            guard secrets.read(key) != nil else { return }
+            keyHealth.reportFailure(key, reason: reason)
+        }
+        let reportKeySuccess: @MainActor (SecretKey) -> Void = { key in
+            guard secrets.read(key) != nil else { return }
+            keyHealth.reportSuccess(key)
+        }
         catalogs = RemoteCatalogs(secrets: secrets)
+        catalogs.onKeyChecking = { keyHealth.markChecking($0) }
+        catalogs.onKeyCheckFinished = { keyHealth.finishChecking($0) }
+        catalogs.onKeyFailure = reportKeyFailure
+        catalogs.onKeySuccess = reportKeySuccess
         catalogs.refresh()
         keepAwake = KeepAwake(assertion: LivePowerAssertion(), keepsDisplayOn: preferences.keepAwakeDisplayOn)
 
@@ -149,10 +174,14 @@ final class AppContainer {
                                    transcripts: transcripts)
         history.adoptOrphanTranscripts() // eng review R5
         session.onRecord = { history.add($0) }
+        session.onKeyFailure = reportKeyFailure
+        session.onKeySuccess = reportKeySuccess
         self.history = history
         self.session = session
         files = FileTranscriptions(secrets: secrets, preferences: preferences, history: history, store: transcripts,
                                    http: http, awake: LivePowerAssertion(name: "Maagical file transcription"))
+        files.job.onKeyFailure = reportKeyFailure
+        files.job.onKeySuccess = reportKeySuccess
 
         let onDevice: (any Transcriber)? = AppleTranscriber.isAvailable ? AppleTranscriber() : nil
         let sounds = DictationSounds()
@@ -181,10 +210,13 @@ final class AppContainer {
             readIsCapturing: { session.state == .capturing },
             cue: { if preferences.dictationSounds { sounds.play($0) } }
         )
-        notch = NotchIndicator(dictation: dictation, reading: session, preferences: preferences, holdTip: holdTip,
-                               level: { [recorder] in recorder.level })
+        dictation.onKeyFailure = reportKeyFailure
+        dictation.onKeySuccess = reportKeySuccess
         onDeviceModel = OnDeviceModelStatus(store: LiveOnDeviceModelStore())
         onDeviceModel.prepare(language: presets.defaultPreset.languageOverride ?? preferences.dictationLanguageTag) // D9
+        notch = NotchIndicator(dictation: dictation, reading: session, preferences: preferences, holdTip: holdTip,
+                               keyHealth: keyHealth, level: { [recorder] in recorder.level },
+                               onOpenAccounts: { [weak self] in self?.openAccountsSettings() })
 
         KeyboardShortcuts.onKeyUp(for: .read) { [weak self] in self?.hotkey(.read) }
         smartReadPress = PressClassifier(
@@ -413,7 +445,74 @@ final class AppContainer {
             feedbackEnabled: FeedbackSender.isEnabled,
             updateWaiting: updateWaiting, build: build, version: version,
             showsRenameNotice: showsRenameNotice,
-            offersNewHome: BridgeMove.isBridge, newHomeStep: BridgeMove.shared.step)
+            offersNewHome: BridgeMove.isBridge, newHomeStep: BridgeMove.shared.step,
+            failedKeys: keyHealth.failedKeys)
+    }
+
+    // MARK: Speed & key health
+
+    /// Updates Normal Read speed, persists it to the default preset, and updates any active plain read.
+    func setReadSpeed(_ speed: Double) {
+        let clamped = SpeechSpeed.clamp(speed)
+        if presets.defaultPreset.speed != clamped {
+            presets.defaultPreset.speed = clamped
+        }
+        session.updateSpeed(clamped, for: .read)
+    }
+
+    /// Updates Smart Read speed, persists it to Preferences, and updates any active smart read/answer.
+    func setSmartReadSpeed(_ speed: Double) {
+        let clamped = SpeechSpeed.clamp(speed)
+        if preferences.smartReadSpeed != clamped {
+            preferences.smartReadSpeed = clamped
+        }
+        session.updateSpeed(clamped, for: .smartRead)
+    }
+
+    /// Applies a speed change to a currently playing read while dragging, without writing UserDefaults yet.
+    func previewSpeed(_ speed: Double, for kind: ReadKind) {
+        session.updateSpeed(speed, for: kind)
+    }
+
+    /// Dismisses any transient notch key alert and jumps straight to Settings > Accounts.
+    func openAccountsSettings() {
+        keyHealth.dismissAlert()
+        presentSettings(tab: .accounts)
+    }
+
+    /// Runs lightweight zero-token checks concurrently for the given API keys and updates `keyHealth`.
+    func validateKeys(_ keys: [SecretKey]) async {
+        let http = validationHTTP
+        let targets: [(SecretKey, String)] = keys.compactMap { key in
+            guard SecretKey.apiKeys.contains(key) else { return nil }
+            guard let value = secrets.read(key) else {
+                keyHealth.clear(key)
+                return nil
+            }
+            keyHealth.markChecking(key)
+            return (key, value)
+        }
+        guard !targets.isEmpty else { return }
+        await withTaskGroup(of: (SecretKey, String, KeyValidationResult).self) { group in
+            for (key, value) in targets {
+                group.addTask {
+                    let result = await KeyValidator.validate(key: key, value: value, http: http)
+                    return (key, value, result)
+                }
+            }
+            for await (key, value, result) in group {
+                // Ignore stale results if the user changed or cleared this key while validating.
+                guard secrets.read(key) == value else { continue }
+                switch result {
+                case .valid:
+                    keyHealth.reportSuccess(key)
+                case .invalid(let reason):
+                    keyHealth.reportFailure(key, reason: reason)
+                case .skipped:
+                    keyHealth.finishChecking(key)
+                }
+            }
+        }
     }
 
     /// OK on the rename card: never again, on this Mac.

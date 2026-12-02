@@ -139,24 +139,56 @@ struct DevicePicker: View {
     }
 }
 
-/// Drags update local state only; the preset is written once, when the drag ends.
+/// Drags preview live and update local state; the preference is persisted once when the drag ends.
 struct SpeedSlider: View {
     @Binding var speed: Double
+    var onPreview: ((Double) -> Void)? = nil
+    var onCommit: ((Double) -> Void)? = nil
     @State private var draft: Double?
+    @State private var isEditing = false
+
+    private var displayed: Double {
+        SpeechSpeed.clamp(draft ?? speed)
+    }
 
     var body: some View {
         LabeledContent("Speed") {
             HStack {
-                Slider(value: Binding(get: { draft ?? speed }, set: { draft = $0 }), in: 0.7...2.0, step: 0.05) { editing in
+                Slider(
+                    value: Binding(
+                        get: { displayed },
+                        set: { value in
+                            let clamped = SpeechSpeed.clamp(value)
+                            if isEditing {
+                                draft = clamped
+                                onPreview?(clamped)
+                            } else {
+                                draft = nil
+                                commit(clamped)
+                            }
+                        }
+                    ),
+                    in: SpeechSpeed.range,
+                    step: SpeechSpeed.step
+                ) { editing in
+                    isEditing = editing
                     if !editing, let value = draft {
-                        speed = value
                         draft = nil
+                        commit(value)
                     }
                 }
-                Text((draft ?? speed).formatted(.number.precision(.fractionLength(2))))
+                Text(SpeechSpeed.format(displayed))
                     .monospacedDigit()
-                    .frame(width: 40)
+                    .frame(width: 46, alignment: .trailing)
             }
+        }
+    }
+
+    private func commit(_ value: Double) {
+        if let onCommit {
+            onCommit(value)
+        } else {
+            speed = value
         }
     }
 }

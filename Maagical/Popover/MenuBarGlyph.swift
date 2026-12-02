@@ -37,4 +37,24 @@ enum MenuBarGlyph {
         image.accessibilityDescription = "Maagical"
         return image
     }()
+
+    /// Vivid red warning triangle shown in the menu bar when a stored API key fails authentication.
+    /// Non-template so macOS keeps its red color in both Light and Dark mode.
+    static let alertImage: NSImage? = {
+        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+            .applying(.init(paletteColors: [.white, .systemRed]))
+        guard let symbol = NSImage(systemSymbolName: "exclamationmark.triangle.fill",
+                                   accessibilityDescription: "API key failed")?
+            .withSymbolConfiguration(config) else { return nil }
+        let size = NSSize(width: 18, height: 18)
+        let rendered = NSImage(size: size, flipped: false) { rect in
+            let s = symbol.size
+            let origin = NSPoint(x: (rect.width - s.width) / 2, y: (rect.height - s.height) / 2)
+            symbol.draw(in: NSRect(origin: origin, size: s))
+            return true
+        }
+        rendered.isTemplate = false
+        rendered.accessibilityDescription = "API key failed"
+        return rendered
+    }()
 }

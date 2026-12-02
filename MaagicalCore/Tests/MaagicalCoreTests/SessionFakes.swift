@@ -24,6 +24,7 @@ final class FakeStreamingSpeech: StreamingSpeech {
     private(set) var pieces: [String] = []
     private(set) var finishedText = false
     private(set) var cancelCount = 0
+    private(set) var speeds: [Double] = []
 
     init() {
         var c: AsyncThrowingStream<SpeechEvent, Error>.Continuation!
@@ -39,6 +40,7 @@ final class FakeStreamingSpeech: StreamingSpeech {
     func cancel() { cancelCount += 1; continuation.finish() }
     func pause() {}
     func resume() {}
+    func setSpeed(_ speed: Double) { speeds.append(speed) }
 }
 
 @MainActor

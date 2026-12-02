@@ -44,6 +44,11 @@ public struct CleanupOutcome: Sendable, Equatable {
         self.text = text
         self.note = note
     }
+
+    /// True when cleanup was skipped because the API rejected the key (HTTP 401/403).
+    public var isUnauthorized: Bool {
+        note == "Pasted without cleanup (\(CleanupFailure.unauthorized.reason))"
+    }
 }
 
 /// Runs cleanup under the D12 contract: a 1.5 s deadline, any error or timeout pastes the raw

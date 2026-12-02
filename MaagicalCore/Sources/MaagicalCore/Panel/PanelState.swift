@@ -60,6 +60,8 @@ public struct PanelState: Sendable, Equatable {
         public var offersNewHome: Bool
         /// The move's step while it runs ("Downloading the release…"), nil before.
         public var newHomeStep: String?
+        /// Stored API keys that recently failed authentication (KeyHealth.failedKeys).
+        public var failedKeys: [KeyFailure]
 
         public init(readState: SessionState = .idle, readStatus: String = "Ready", readError: LastError? = nil,
                     readPaused: Bool = false, dictationState: DictationState = .idle, dictationStatus: String = "Ready",
@@ -67,7 +69,7 @@ public struct PanelState: Sendable, Equatable {
                     accessibilityTrusted: Bool = true, microphoneDenied: Bool = false,
                     shortcutsBlockedBy: String? = nil, feedbackEnabled: Bool = true, updateWaiting: String? = nil,
                     build: Build = .release, version: String = "1.5.0", showsRenameNotice: Bool = false,
-                    offersNewHome: Bool = false, newHomeStep: String? = nil) {
+                    offersNewHome: Bool = false, newHomeStep: String? = nil, failedKeys: [KeyFailure] = []) {
             self.readState = readState
             self.readStatus = readStatus
             self.readError = readError
@@ -86,6 +88,7 @@ public struct PanelState: Sendable, Equatable {
             self.showsRenameNotice = showsRenameNotice
             self.offersNewHome = offersNewHome
             self.newHomeStep = newHomeStep
+            self.failedKeys = failedKeys
         }
     }
 
@@ -106,6 +109,7 @@ public struct PanelState: Sendable, Equatable {
         case resume
         case grantAccessibility
         case openMicrophoneSettings
+        case openAccounts
         case read(ErrorAction)
         case dictation(DictationAction)
         /// OK on the rename card.
@@ -158,6 +162,9 @@ public struct PanelState: Sendable, Equatable {
             return .problem(Card(title: "Allow Microphone access", detail: "Dictation needs the microphone.",
                                  tone: .setup, actions: [.openMicrophoneSettings], actionsEnabled: true, showsMeter: false))
         }
+        if let keyProblem = keyFailureProblem(input) {
+            return .problem(keyProblem)
+        }
         let errors = input.showsDictation
             ? [dictationProblem(input), readProblem(input)]
             : [readProblem(input), dictationProblem(input)]
@@ -205,6 +212,26 @@ public struct PanelState: Sendable, Equatable {
                         actions: [.stop, input.readPaused ? .resume : .pause], actionsEnabled: true,
                         showsMeter: !input.readPaused)
         }
+    }
+
+    private static func keyFailureProblem(_ input: Input) -> Card? {
+        guard !input.failedKeys.isEmpty else { return nil }
+        var actions: [Action] = [.openAccounts]
+        if input.failedKeys.contains(where: { $0.key == .anthropic }),
+           input.readError?.actions.contains(.readOriginal) == true {
+            actions.append(.read(.readOriginal))
+        } else if input.failedKeys.contains(where: { $0.key == .groq }),
+                  input.dictationError?.actions.contains(.retry) == true {
+            actions.append(.dictation(.retry))
+        }
+        return Card(
+            title: KeyHealth.headline(for: input.failedKeys),
+            detail: KeyHealth.detailLine(for: input.failedKeys),
+            tone: .failure,
+            actions: actions,
+            actionsEnabled: true,
+            showsMeter: false
+        )
     }
 
     private static func readProblem(_ input: Input) -> Card? {

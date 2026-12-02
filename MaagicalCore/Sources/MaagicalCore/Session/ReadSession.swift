@@ -235,9 +235,39 @@ public final class ReadSession {
     public private(set) var lastExchange: ConversationTurn?
     /// Called for every read that starts and every answered question (the app keeps History).
     public var onRecord: (@MainActor (HistoryEntry) -> Void)?
+    /// Called when ElevenLabs or Anthropic rejects a stored key (401/403).
+    public var onKeyFailure: (@MainActor (SecretKey, String) -> Void)?
+    /// Called when ElevenLabs or Anthropic authenticates successfully.
+    public var onKeySuccess: (@MainActor (SecretKey) -> Void)?
 
     /// True from the release of a question hold until its answer ends.
     public var isAnsweringQuestion: Bool { current?.origin == .question }
+
+    /// Which speed setting controls the read currently in flight, or nil when idle.
+    public var activeReadKind: ReadKind? {
+        guard state != .idle, let session = current else { return nil }
+        if session.smartSpeed { return .smartRead }
+        if session.kind == .smartRead, !session.preset.smartReadEnabled { return .read }
+        return session.kind
+    }
+
+    /// Updates the talking speed for `kind` and applies it immediately if a matching read is running.
+    public func updateSpeed(_ speed: Double, for kind: ReadKind) {
+        let clamped = SpeechSpeed.clamp(speed)
+        if kind == .smartRead {
+            configuration.smartReadSpeed = clamped
+        }
+        guard let session = current else { return }
+        switch kind {
+        case .read:
+            guard !session.smartSpeed, session.preset.bundleID == nil else { return }
+            session.preset.speed = clamped
+            session.playback?.setSpeed(clamped)
+        case .smartRead:
+            guard session.smartSpeed else { return }
+            session.playback?.setSpeed(clamped)
+        }
+    }
 
     private func isCurrent(_ token: Token) -> Bool {
         current?.token == token
@@ -485,6 +515,7 @@ public final class ReadSession {
     }
 
     private func handleTransformed(_ response: SmartReadResponse, session: Current) {
+        onKeySuccess?(.anthropic)
         let text = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard response.stopReason == .endTurn, !text.isEmpty, text.count <= SessionConfiguration.hardMax else {
             fail("Smart read incomplete", actions: [.readOriginal])
@@ -504,7 +535,9 @@ public final class ReadSession {
             return
         }
         switch error as? SmartReadFailure {
-        case .unauthorized: fail("Anthropic key rejected", actions: [.openKeys, .readOriginal])
+        case .unauthorized:
+            onKeyFailure?(.anthropic, "Anthropic rejected this key")
+            fail("Anthropic key rejected", actions: [.openKeys, .readOriginal])
         case .rateLimited: fail("Smart read failed: rate limited", actions: [.readOriginal])
         case .overloaded: fail("Smart read failed: service overloaded", actions: [.readOriginal])
         case .offline: fail("Smart read needs a connection", actions: [.readOriginal])
@@ -663,6 +696,7 @@ public final class ReadSession {
     }
 
     private func answerFinished(_ reason: StopReason, question: String, session: Current) {
+        onKeySuccess?(.anthropic)
         switch reason {
         case .endTurn:
             break
@@ -719,6 +753,7 @@ public final class ReadSession {
         session.streaming?.cancel()
         session.streaming = nil
         if failure == .unauthorized {
+            onKeyFailure?(.elevenLabs, "ElevenLabs rejected this key")
             fail("ElevenLabs key rejected", actions: [.openKeys])
             return
         }
@@ -746,7 +781,9 @@ public final class ReadSession {
             return
         }
         switch error as? SmartReadFailure {
-        case .unauthorized: failQuestion("Anthropic key rejected", spoken: "The Anthropic key was rejected.", actions: [.openKeys])
+        case .unauthorized:
+            onKeyFailure?(.anthropic, "Anthropic rejected this key")
+            failQuestion("Anthropic key rejected", spoken: "The Anthropic key was rejected.", actions: [.openKeys])
         case .rateLimited: failQuestion("Answer failed: rate limited", spoken: "Too many requests. Try again in a moment.")
         case .overloaded: failQuestion("Answer failed: service overloaded", spoken: "Claude is overloaded. Try again in a moment.")
         case .offline: failQuestion("Questions need a connection", spoken: "No connection.")
@@ -848,6 +885,7 @@ public final class ReadSession {
             session.watchdog = nil
             state = .speaking
             if !stickyStatus { status = "Speaking" }
+            if !session.usingApple { onKeySuccess?(.elevenLabs) }
         case .progress:
             break
         case .notice(let text):
@@ -869,6 +907,7 @@ public final class ReadSession {
         }
         switch failure {
         case .unauthorized:
+            onKeyFailure?(.elevenLabs, "ElevenLabs rejected this key")
             fail("ElevenLabs key rejected", actions: [.openKeys])
         case .connectionLost(let lastPlayed):
             let spoken = session.spokenText ?? request.text

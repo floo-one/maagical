@@ -131,6 +131,10 @@ public final class DictationSession {
     public private(set) var justCancelled = false
     public static let cancelledFlash: Duration = .milliseconds(1200)
     private var cancelFlashTask: Task<Void, Never>?
+    /// Called when Groq rejects the stored key during transcription or cleanup.
+    @ObservationIgnored public var onKeyFailure: (@MainActor (SecretKey, String) -> Void)?
+    /// Called when Groq authenticates successfully.
+    @ObservationIgnored public var onKeySuccess: (@MainActor (SecretKey) -> Void)?
 
     private let recorder: any AudioRecorder
     private let accessibility: any AccessibilityBridge
@@ -466,6 +470,9 @@ public final class DictationSession {
                 outcome = try await transcriber.transcribe(audio, language: language)
             } catch {
                 guard let self, self.isCurrent(id) else { return }
+                if error as? TranscriptionFailure == .unauthorized, transcriber.primaryName == "Groq" {
+                    self.onKeyFailure?(.groq, "Groq rejected this key")
+                }
                 if let question = session.question {
                     if error is CancellationError { return }
                     self.finishQuestion(question, .failed(message: "Couldn't transcribe the question: \(Self.reason(error))",
@@ -476,6 +483,9 @@ public final class DictationSession {
                 return
             }
             guard let self, self.isCurrent(id) else { return }
+            if !session.preset.dictationLocalOnly, transcriber.primaryName == "Groq", outcome.fellBackBecause == nil {
+                self.onKeySuccess?(.groq)
+            }
             if NoSpeech.isSilence(outcome.transcription, audio: audio) {
                 if let question = session.question {
                     self.finishQuestion(question, .failed(message: "Didn't catch that", spoken: "Didn't catch that."))
@@ -495,6 +505,11 @@ public final class DictationSession {
             self.status = "Cleaning up"
             let cleaned = await DictationCleanup.run(outcome.transcription.text, cleaner: cleaner, vocabulary: vocabulary, clock: clock)
             guard self.isCurrent(id) else { return }
+            if cleaned.isUnauthorized {
+                self.onKeyFailure?(.groq, "Groq rejected this key")
+            } else if cleaner != nil, cleaned.note == nil {
+                self.onKeySuccess?(.groq)
+            }
             if let note = cleaned.note { notes.append(note) }
 
             await self.paste(cleaned.text, audio: audio, session: session, notes: notes)

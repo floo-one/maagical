@@ -724,4 +724,37 @@ struct ClipboardHotkeyTests {
         await h.settle()
         #expect(h.smartRead.requests.first?.text == "A paragraph to explain.")
     }
+
+    @Test func liveSpeedUpdatesTargetMatchingReadKindOnly() async throws {
+        let h = SessionHarness()
+        #expect(h.session.activeReadKind == nil)
+
+        // Plain read on default preset reacts to .read speed updates, ignores .smartRead updates.
+        h.session.hotkey(.read)
+        await h.settle()
+        #expect(h.session.activeReadKind == .read)
+        h.session.updateSpeed(1.35, for: .read)
+        h.session.updateSpeed(0.85, for: .smartRead)
+        #expect(h.elevenLabs.last?.speeds == [1.35])
+        #expect(h.session.configuration.smartReadSpeed == 0.85)
+        h.session.stop()
+        #expect(h.session.activeReadKind == nil)
+
+        // Smart read reacts to .smartRead speed updates, ignores .read updates.
+        h.session.hotkey(.smartRead)
+        await h.settle()
+        #expect(h.session.activeReadKind == .smartRead)
+        h.session.updateSpeed(1.6, for: .read)
+        h.session.updateSpeed(1.15, for: .smartRead)
+        #expect(h.elevenLabs.last?.speeds == [1.15])
+        h.session.stop()
+
+        // A per-app preset override keeps its own speed instead of taking global Read updates.
+        h.presets.byBundle["com.apple.Safari"] = AppPreset(bundleID: "com.apple.Safari", speed: 1.4)
+        h.session.hotkey(.read)
+        await h.settle()
+        h.session.updateSpeed(0.9, for: .read)
+        #expect(h.elevenLabs.last?.speeds.isEmpty == true)
+        h.session.stop()
+    }
 }

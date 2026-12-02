@@ -38,6 +38,10 @@ struct APIErrorBody: Decodable {
 final class RemoteCatalogs {
     private(set) var voices: [ElevenLabsVoice] = []
     private(set) var voicesState: CatalogState = .noKey
+    @ObservationIgnored var onKeyChecking: ((SecretKey) -> Void)?
+    @ObservationIgnored var onKeyCheckFinished: ((SecretKey) -> Void)?
+    @ObservationIgnored var onKeyFailure: ((SecretKey, String) -> Void)?
+    @ObservationIgnored var onKeySuccess: ((SecretKey) -> Void)?
 
     private let secrets: KeychainSecretsStore
 
@@ -56,11 +60,14 @@ final class RemoteCatalogs {
             return
         }
         voicesState = .loading
+        onKeyChecking?(.elevenLabs)
         Task {
             do {
                 var request = URLRequest(url: URL(string: "https://api.elevenlabs.io/v1/voices")!)
                 request.setValue(key, forHTTPHeaderField: "xi-api-key")
                 let (data, response) = try await URLSession.shared.data(for: request)
+                // Ignore stale responses if the user saved or cleared a newer key while in flight.
+                guard secrets.read(.elevenLabs) == key else { return }
                 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
                 guard status == 200 else {
                     let (message, code) = APIErrorBody.parse(data)
@@ -68,10 +75,14 @@ final class RemoteCatalogs {
                         // Key can speak but not list voices: offer the premade voices and a custom id.
                         voices = Self.premadeVoices
                         voicesState = .limited("This key can read aloud but can't list your voices. In ElevenLabs, edit the key and enable Voices: Read to see your full library.")
-                    } else if status == 401 {
-                        voicesState = .failed(message ?? "ElevenLabs rejected the key")
+                        onKeySuccess?(.elevenLabs)
+                    } else if status == 401 || status == 403 {
+                        let reason = message ?? "ElevenLabs rejected this key"
+                        voicesState = .failed(reason)
+                        onKeyFailure?(.elevenLabs, reason)
                     } else {
                         voicesState = .failed(message ?? "ElevenLabs returned HTTP \(status)")
+                        onKeyCheckFinished?(.elevenLabs)
                     }
                     return
                 }
@@ -82,8 +93,11 @@ final class RemoteCatalogs {
                 }
                 .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
                 voicesState = .loaded
+                onKeySuccess?(.elevenLabs)
             } catch {
+                guard secrets.read(.elevenLabs) == key else { return }
                 voicesState = .failed(error.localizedDescription)
+                onKeyCheckFinished?(.elevenLabs)
             }
         }
     }

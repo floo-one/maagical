@@ -160,6 +160,25 @@ struct ElevenLabsStreamTests {
         #expect(result.events.isEmpty)
     }
 
+    @Test func http403IsUnauthorized() async {
+        let h = ElevenLabsHarness()
+        h.client.status = 403
+        let result = await h.collect(h.provider.speak(SpeechRequest(text: "x", voiceID: "v")))
+        #expect(result.failure == .unauthorized)
+        #expect(result.events.isEmpty)
+    }
+
+    @Test func setSpeedAdjustsPlayerRateRelativeToApiSpeedEvenBeforeStreamStarts() async {
+        let h = ElevenLabsHarness()
+        h.client.lines = [ElevenLabsHarness.line(samples: 10, characters: ["H"], startTimes: [0])]
+        // Starts at 1.5 -> API speed 1.2, initial rate 1.25. Calling setSpeed(1.8) immediately
+        // before the stream task runs must stick at 1.8 / 1.2 = 1.5.
+        let playback = h.provider.speak(SpeechRequest(text: "H", voiceID: "v", speed: 1.5))
+        playback.setSpeed(1.8)
+        _ = await h.collect(playback)
+        #expect(h.player.rates.allSatisfy { abs($0 - 1.5) < 0.0001 })
+    }
+
     @Test func http400IsOtherWithTheStatus() async {
         let h = ElevenLabsHarness()
         h.client.status = 400
@@ -337,5 +356,14 @@ struct ElevenLabsTextStreamTests {
         let stream = p.beginStream(request)
         await #expect(throws: SpeechFailure.unauthorized) { for try await _ in stream.events {} }
         #expect(socket.requests.isEmpty)
+    }
+
+    @Test func setSpeedAdjustsLiveStreamPlayerRate() async {
+        let stream = provider.beginStream(request) // request.speed == 1.5 -> apiSpeed == 1.2
+        stream.setSpeed(0.9)
+        #expect(abs((player.rates.last ?? 0) - 0.75) < 0.0001)
+        stream.setSpeed(1.8)
+        #expect(abs((player.rates.last ?? 0) - 1.5) < 0.0001)
+        stream.cancel()
     }
 }

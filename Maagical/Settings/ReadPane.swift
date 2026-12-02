@@ -20,7 +20,11 @@ struct ReadPane: View {
             Section {
                 VoicePicker(voiceID: $store.defaultPreset.elevenLabsVoiceID)
                 ModelPicker(title: "Voice model", options: ModelOptions.voice, selection: $prefs.voiceModel)
-                SpeedSlider(speed: $store.defaultPreset.speed)
+                SpeedSlider(
+                    speed: $store.defaultPreset.speed,
+                    onPreview: { container.previewSpeed($0, for: .read) },
+                    onCommit: { container.setReadSpeed($0) }
+                )
             } header: {
                 Text("Voice")
             } footer: {
