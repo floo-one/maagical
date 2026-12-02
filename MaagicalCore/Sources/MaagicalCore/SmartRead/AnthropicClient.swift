@@ -72,7 +72,14 @@ public final class AnthropicClient: SmartReadClient {
                 if let reason = event.delta?.stop_reason { stop = stopReason(reason) }
             case "error":
                 let message = event.error?.message ?? "stream error"
-                throw event.error?.type == "overloaded_error" ? SmartReadFailure.overloaded : SmartReadFailure.other(message)
+                switch event.error?.type {
+                case "authentication_error", "permission_error":
+                    throw SmartReadFailure.unauthorized
+                case "overloaded_error":
+                    throw SmartReadFailure.overloaded
+                default:
+                    throw SmartReadFailure.other(message)
+                }
             default:
                 break
             }

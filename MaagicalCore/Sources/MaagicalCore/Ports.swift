@@ -141,6 +141,12 @@ public protocol SpeechPlayback: AnyObject {
     /// Holds the audio where it is; network work goes on. `resume()` continues from there.
     func pause()
     func resume()
+    /// Adjusts playback speed live while speaking, when supported by the provider.
+    func setSpeed(_ speed: Double)
+}
+
+public extension SpeechPlayback {
+    func setSpeed(_ speed: Double) {}
 }
 
 @MainActor

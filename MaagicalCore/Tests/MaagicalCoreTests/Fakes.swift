@@ -119,6 +119,7 @@ final class FakePlayback: SpeechPlayback {
     private(set) var cancelCount = 0
     private(set) var pauseCount = 0
     private(set) var resumeCount = 0
+    private(set) var speeds: [Double] = []
 
     init() {
         var c: AsyncThrowingStream<SpeechEvent, Error>.Continuation!
@@ -132,6 +133,7 @@ final class FakePlayback: SpeechPlayback {
     func cancel() { cancelCount += 1; continuation.finish() }
     func pause() { pauseCount += 1 }
     func resume() { resumeCount += 1 }
+    func setSpeed(_ speed: Double) { speeds.append(speed) }
 }
 
 @MainActor

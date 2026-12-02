@@ -82,21 +82,46 @@ final class StatusItemController: NSObject {
 
     // MARK: Icon
 
-    /// The card (or mic, ellipsis, error symbol), with DEV in the Debug build; follows
-    /// AppContainer.iconSymbol like the old MenuBarExtra label.
+    /// The card (or mic, ellipsis, error symbol), with DEV in the Debug build; switches to a
+    /// vivid red warning badge with "Key failed" whenever a stored API key fails authentication.
     private func watchIcon() {
-        let symbol = withObservationTracking { container.iconSymbol } onChange: { [weak self] in
+        let state = withObservationTracking {
+            (
+                symbol: container.iconSymbol,
+                isRunning: container.isRunning,
+                hasKeyFailure: container.keyHealth.hasFailures,
+                menuBarTitle: container.keyHealth.menuBarTitle,
+                headline: container.keyHealth.headline
+            )
+        } onChange: { [weak self] in
             Task { @MainActor in self?.watchIcon() }
         }
         guard let button = statusItem.button else { return }
-        let image = MenuBarGlyph.image(named: symbol)
-        image?.isTemplate = true
-        button.image = image
-        #if DEBUG
-        button.title = " DEV"
-        button.font = .systemFont(ofSize: 10, weight: .semibold)
-        #endif
-        button.setAccessibilityLabel("Maagical")
+        if state.hasKeyFailure && !state.isRunning {
+            button.image = MenuBarGlyph.alertImage ?? MenuBarGlyph.image(named: "exclamationmark.triangle.fill")
+            #if DEBUG
+            let text = " \(state.menuBarTitle) · DEV"
+            #else
+            let text = " \(state.menuBarTitle)"
+            #endif
+            button.attributedTitle = NSAttributedString(string: text, attributes: [
+                .foregroundColor: NSColor.systemRed,
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            ])
+            button.setAccessibilityLabel("Maagical: \(state.headline)")
+        } else {
+            let image = MenuBarGlyph.image(named: state.symbol)
+            image?.isTemplate = true
+            button.image = image
+            button.attributedTitle = NSAttributedString(string: "")
+            #if DEBUG
+            button.title = " DEV"
+            button.font = .systemFont(ofSize: 10, weight: .semibold)
+            #else
+            button.title = ""
+            #endif
+            button.setAccessibilityLabel("Maagical")
+        }
     }
 
     // MARK: Clicks
@@ -105,7 +130,7 @@ final class StatusItemController: NSObject {
         log.notice("Icon clicked, right=\(right, privacy: .public), open=\(self.isOpen, privacy: .public)")
         if right {
             close()
-            container.toggleSettings(tab: nil)
+            container.toggleSettings(tab: container.keyHealth.hasFailures ? .accounts : nil)
         } else {
             toggle()
         }

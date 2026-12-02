@@ -100,9 +100,10 @@ extension ElevenLabsProvider: StreamingSpeechProvider {
             playback.fail(.unauthorized)
             return playback
         }
+        let clampedSpeed = min(max(request.speed, Self.speedRange.lowerBound), Self.speedRange.upperBound)
         let remainder = request.speed > Self.speedRange.upperBound ? request.speed / Self.speedRange.upperBound : 1.0
         playback.start(connection: webSocket.connect(Self.buildStreamRequest(request, apiKey: key, baseURL: baseURL, model: model)),
-                       initMessage: Self.streamInitMessage(request), playerRate: remainder)
+                       initMessage: Self.streamInitMessage(request), playerRate: remainder, apiSpeed: clampedSpeed)
         return playback
     }
 
@@ -145,6 +146,7 @@ final class ElevenLabsTextStream: StreamingSpeech {
     private var receivedAudio = false
     /// Characters whose audio has arrived, from `alignment`, for resuming with Apple.
     private var alignedCharacters = 0
+    private var apiSpeed: Double = 1.0
     private var capture = GenerationCapture()
     private let onGeneration: ((Data) -> Void)?
 
@@ -164,8 +166,9 @@ final class ElevenLabsTextStream: StreamingSpeech {
         continuation.finish(throwing: failure)
     }
 
-    func start(connection: any WebSocketConnection, initMessage: String, playerRate: Double) {
+    func start(connection: any WebSocketConnection, initMessage: String, playerRate: Double, apiSpeed: Double = 1.0) {
         self.connection = connection
+        self.apiSpeed = apiSpeed
         do {
             try player.prepare()
             player.setRate(playerRate)
@@ -274,6 +277,11 @@ final class ElevenLabsTextStream: StreamingSpeech {
     func pause() { player.pause() }
     func resume() { player.resume() }
 
+    func setSpeed(_ speed: Double) {
+        guard !cancelled else { return }
+        player.setRate(SpeechSpeed.clamp(speed) / apiSpeed)
+    }
+
     private struct Message: Decodable {
         struct Alignment: Decodable { let chars: [String]? }
         let audio: String?
@@ -297,6 +305,8 @@ final class ElevenLabsPlayback: SpeechPlayback {
     /// Start times (seconds into the audio) per character of the spoken suffix, from `alignment`.
     private var characterStarts: [Double] = []
     private var receivedAudio = false
+    private var apiSpeed: Double = 1.0
+    private var currentPlayerRate: Double = 1.0
     private var capture = GenerationCapture()
     private let onGeneration: ((Data) -> Void)?
 
@@ -313,16 +323,18 @@ final class ElevenLabsPlayback: SpeechPlayback {
     }
 
     func start(urlRequest: URLRequest, client: any ByteStreamClient, startOffset: Int, playerRate: Double, apiSpeed: Double) {
+        self.apiSpeed = apiSpeed
+        self.currentPlayerRate = playerRate
         task = Task { [weak self] in
             guard let self else { return }
             do {
                 try self.player.prepare()
-                self.player.setRate(playerRate)
+                self.player.setRate(self.currentPlayerRate)
                 let response = try await client.stream(urlRequest)
                 guard !self.cancelled else { return }
                 switch response.status {
                 case 200: break
-                case 401: throw SpeechFailure.unauthorized
+                case 401, 403: throw SpeechFailure.unauthorized
                 default: throw SpeechFailure.other("HTTP \(response.status)")
                 }
                 let decoder = JSONDecoder()
@@ -392,6 +404,13 @@ final class ElevenLabsPlayback: SpeechPlayback {
 
     func pause() { player.pause() }
     func resume() { player.resume() }
+
+    func setSpeed(_ speed: Double) {
+        guard !cancelled else { return }
+        let rate = SpeechSpeed.clamp(speed) / apiSpeed
+        currentPlayerRate = rate
+        player.setRate(rate)
+    }
 
     private struct Alignment: Decodable {
         let characters: [String]

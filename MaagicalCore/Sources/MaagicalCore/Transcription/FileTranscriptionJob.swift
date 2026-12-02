@@ -76,6 +76,10 @@ public final class FileTranscriptionJob {
     public var onSaved: (@MainActor (Transcript) -> Void)?
     /// Called again after the summary is saved.
     public var onUpdated: (@MainActor (Transcript) -> Void)?
+    /// Called when ElevenLabs, Groq, or Anthropic rejects a stored key during file transcription.
+    @ObservationIgnored public var onKeyFailure: (@MainActor (SecretKey, String) -> Void)?
+    /// Called when ElevenLabs, Groq, or Anthropic authenticates successfully during file transcription.
+    @ObservationIgnored public var onKeySuccess: (@MainActor (SecretKey) -> Void)?
 
     private let engines: @MainActor () -> Engines
     private let store: TranscriptStore
@@ -143,8 +147,14 @@ public final class FileTranscriptionJob {
             var outcome: Outcome
             if request.kind == .call, let call = engines.call {
                 setPhase(.transcribingWhole)
-                let segments = try await call.transcribe(file: request.file, options: options)
-                outcome = Outcome(segments: segments, engine: .scribe, completion: .complete, note: nil)
+                do {
+                    let segments = try await call.transcribe(file: request.file, options: options)
+                    onKeySuccess?(.elevenLabs)
+                    outcome = Outcome(segments: segments, engine: .scribe, completion: .complete, note: nil)
+                } catch TranscriptionFailure.unauthorized {
+                    onKeyFailure?(.elevenLabs, "ElevenLabs rejected this key")
+                    throw TranscriptionFailure.unauthorized
+                }
             } else {
                 let note = request.kind == .call ? "No ElevenLabs key: no speaker labels" : nil
                 outcome = try await memo(request, info: info, engines: engines, note: note)
@@ -162,6 +172,7 @@ public final class FileTranscriptionJob {
                 setPhase(.summarizing)
                 do {
                     let summary = try await summarizer.summarize(transcript)
+                    onKeySuccess?(.anthropic)
                     // A rename or merge made in the window while Claude was busy is kept: the
                     // summary goes onto the stored copy, not the one from before it.
                     if let stored = try? store.load(transcript.id) { transcript = stored }
@@ -169,6 +180,9 @@ public final class FileTranscriptionJob {
                     try store.save(transcript)
                     onUpdated?(transcript)
                 } catch {
+                    if error as? SmartReadFailure == .unauthorized {
+                        onKeyFailure?(.anthropic, "Anthropic rejected this key")
+                    }
                     summaryError = error is CancellationError || Task.isCancelled
                         ? "Summary cancelled" : "Summary failed: \(Self.describe(error))"
                 }
@@ -256,7 +270,12 @@ public final class FileTranscriptionJob {
         var retriedOnce = false
         while true {
             do {
-                return try await groq.transcribeSegments(audio, language: language, prompt: prompt)
+                let result = try await groq.transcribeSegments(audio, language: language, prompt: prompt)
+                onKeySuccess?(.groq)
+                return result
+            } catch TranscriptionFailure.unauthorized {
+                onKeyFailure?(.groq, "Groq rejected this key")
+                throw TranscriptionFailure.unauthorized
             } catch TranscriptionFailure.rateLimited {
                 guard let wait = backoff.popFirst() else { throw TranscriptionFailure.rateLimited }
                 setPhase(.waitingForRateLimit(seconds: Int(wait.components.seconds)))

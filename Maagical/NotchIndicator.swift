@@ -20,7 +20,8 @@ final class NotchIndicator {
     private var screenObserver: NSObjectProtocol?
 
     init(dictation: DictationSession, reading: ReadSession, preferences: Preferences, holdTip: HoldTipModel,
-         level: @escaping @MainActor () -> Float) {
+         keyHealth: KeyHealth, level: @escaping @MainActor () -> Float,
+         onOpenAccounts: @escaping @MainActor () -> Void) {
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -31,10 +32,18 @@ final class NotchIndicator {
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
 
         let layout = layout
-        let view = NotchIndicatorView(dictation: dictation, reading: reading, preferences: preferences, holdTip: holdTip,
-                                      layout: layout, level: level) { [weak self] in
-            self?.place()
-        }
+        let view = NotchIndicatorView(
+            dictation: dictation,
+            reading: reading,
+            preferences: preferences,
+            holdTip: holdTip,
+            keyHealth: keyHealth,
+            layout: layout,
+            level: level,
+            onOpenAccounts: onOpenAccounts,
+            willShow: { [weak self] in self?.place() },
+            setInteractive: { [weak self] interactive in self?.panel.ignoresMouseEvents = !interactive }
+        )
         panel.contentView = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
         place()
         panel.orderFrontRegardless()
@@ -51,12 +60,12 @@ final class NotchIndicator {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         layout.update(for: screen)
         let width = layout.notchWidth + 2 * NotchLayout.wingWidth
-        // Room below the notch for the hold tip (D17); the panel ignores the mouse, so the
-        // transparent strip never gets in the way.
+        // Room below the notch for the hold tip (D17) and clickable key-failure banner.
+        let panelWidth = max(width + 2 * NotchLayout.tipOverhang, NotchLayout.bannerMinWidth)
         let height = layout.height + NotchLayout.tipHeight
-        panel.setFrame(NSRect(x: screen.frame.midX - width / 2 - NotchLayout.tipOverhang,
+        panel.setFrame(NSRect(x: screen.frame.midX - panelWidth / 2,
                               y: screen.frame.maxY - height,
-                              width: width + 2 * NotchLayout.tipOverhang, height: height), display: true)
+                              width: panelWidth, height: height), display: true)
     }
 }
 
@@ -65,10 +74,12 @@ final class NotchIndicator {
 @Observable
 final class NotchLayout {
     static let wingWidth: CGFloat = 40
-    /// Below the notch: the hold tip's capsule and its gap (D17).
-    static let tipHeight: CGFloat = 32
+    /// Below the notch: room for the hold tip or the red key-failure alert pill and its gap.
+    static let tipHeight: CGFloat = 42
     /// Each side beyond the wings, so the tip's text fits.
     static let tipOverhang: CGFloat = 70
+    /// Minimum panel width so the key-failure banner never clips on non-notched displays.
+    static let bannerMinWidth: CGFloat = 420
     private(set) var notchWidth: CGFloat = 0
     private(set) var height: CGFloat = 24
 
@@ -103,6 +114,8 @@ private enum NotchPhase: Equatable {
     /// Smart read is waiting for the model.
     case thinking
     case speaking
+    /// A stored API key failed authentication: clickable red drop-down banner below the notch.
+    case keyFailed(KeyFailure)
 
     var symbol: String? {
         switch self {
@@ -112,7 +125,13 @@ private enum NotchPhase: Equatable {
         case .cancelled: return "mic.slash.fill"
         case .preparing, .speaking: return "speaker.wave.2.fill"
         case .thinking: return "sparkles"
+        case .keyFailed: return "exclamationmark.triangle.fill"
         }
+    }
+
+    var isKeyFailed: Bool {
+        if case .keyFailed = self { return true }
+        return false
     }
 }
 
@@ -121,67 +140,85 @@ private struct NotchIndicatorView: View {
     let reading: ReadSession
     let preferences: Preferences
     let holdTip: HoldTipModel
+    let keyHealth: KeyHealth
     let layout: NotchLayout
     let level: @MainActor () -> Float
+    let onOpenAccounts: @MainActor () -> Void
     let willShow: @MainActor () -> Void
+    let setInteractive: @MainActor (Bool) -> Void
 
     /// Dictation wins: it stops a running read (D3), so both are rarely busy at once.
+    /// A recent API key failure still surfaces even if the ambient notch indicator is turned off.
     private var phase: NotchPhase {
-        guard preferences.notchIndicator else { return .hidden }
-        switch dictation.state {
-        case .recording: return dictation.isAskingQuestion ? .asking : .listening
-        case .transcribing, .cleaning, .pasting: return dictation.isAskingQuestion ? .thinking : .dictationWorking
-        case .idle: if dictation.justCancelled { return .cancelled }
+        if preferences.notchIndicator {
+            switch dictation.state {
+            case .recording: return dictation.isAskingQuestion ? .asking : .listening
+            case .transcribing, .cleaning, .pasting: return dictation.isAskingQuestion ? .thinking : .dictationWorking
+            case .idle: if dictation.justCancelled { return .cancelled }
+            }
+            switch reading.state {
+            case .idle, .awaitingConfirm: break
+            case .capturing: return reading.isAnsweringQuestion ? .thinking : .preparing
+            case .buffering: return .preparing
+            case .transforming: return .thinking
+            case .speaking: return .speaking
+            }
         }
-        switch reading.state {
-        case .idle, .awaitingConfirm: return .hidden
-        case .capturing: return reading.isAnsweringQuestion ? .thinking : .preparing
-        case .buffering: return .preparing
-        case .transforming: return .thinking
-        case .speaking: return .speaking
+        if let failure = keyHealth.recentAlert {
+            return .keyFailed(failure)
         }
+        return .hidden
     }
 
     var body: some View {
         let phase = phase
         let shown = phase != .hidden
         let wing = NotchLayout.wingWidth
-        HStack(spacing: 0) {
-            Group {
-                if let symbol = phase.symbol {
-                    Image(systemName: symbol)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(phase == .listening || phase == .asking || phase == .speaking || phase == .cancelled ? 1 : 0.7))
-                        .contentTransition(.symbolEffect(.replace))
+        VStack(spacing: 6) {
+            HStack(spacing: 0) {
+                Group {
+                    if case .keyFailed = phase {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white, .red)
+                            .contentTransition(.symbolEffect(.replace))
+                    } else if let symbol = phase.symbol {
+                        Image(systemName: symbol)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(phase == .listening || phase == .asking || phase == .speaking || phase == .cancelled ? 1 : 0.7))
+                            .contentTransition(.symbolEffect(.replace))
+                    }
                 }
-            }
-            .frame(width: wing)
-            Color.clear.frame(width: layout.notchWidth)
-            Group {
-                switch phase {
-                case .listening, .asking: ListeningIndicator(style: preferences.listeningStyle, level: level)
-                case .dictationWorking, .preparing, .thinking: ProgressView().controlSize(.mini)
-                case .cancelled:
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white, .red)
-                        .transition(.scale.combined(with: .opacity))
-                case .speaking:
-                    Image(systemName: "waveform")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating)
-                case .hidden: EmptyView()
+                .frame(width: wing)
+                Color.clear.frame(width: layout.notchWidth)
+                Group {
+                    switch phase {
+                    case .listening, .asking: ListeningIndicator(style: preferences.listeningStyle, level: level)
+                    case .dictationWorking, .preparing, .thinking: ProgressView().controlSize(.mini)
+                    case .cancelled, .keyFailed:
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white, .red)
+                            .transition(.scale.combined(with: .opacity))
+                    case .speaking:
+                        Image(systemName: "waveform")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating)
+                    case .hidden: EmptyView()
+                    }
                 }
+                .frame(width: wing)
             }
-            .frame(width: wing)
-        }
-        .frame(width: shown ? layout.notchWidth + 2 * wing : max(layout.notchWidth, 1), height: layout.height)
-        .background(.black)
-        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10))
-        .opacity(shown ? 1 : 0)
-        .overlay(alignment: .top) {
-            if let tip = holdTip.text, shown {
+            .frame(width: shown ? layout.notchWidth + 2 * wing : max(layout.notchWidth, 1), height: layout.height)
+            .background(.black)
+            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10))
+            .opacity(shown ? 1 : 0)
+
+            if case .keyFailed(let failure) = phase {
+                keyFailedBanner(failure)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            } else if let tip = holdTip.text, shown {
                 Text(tip)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.white)
@@ -190,14 +227,59 @@ private struct NotchIndicatorView: View {
                     .frame(height: 22)
                     .background(.black, in: Capsule())
                     .fixedSize()
-                    .offset(y: layout.height + 6)
                     .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(.spring(response: 0.32, dampingFraction: 0.8), value: phase)
         .animation(.easeOut(duration: 0.2), value: holdTip.text)
+        .onAppear { setInteractive(phase.isKeyFailed) }
         .onChange(of: shown) { _, isShown in if isShown { willShow() } }
+        .onChange(of: phase.isKeyFailed) { _, interactive in setInteractive(interactive) }
+    }
+
+    private func keyFailedBanner(_ failure: KeyFailure) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white, .red)
+            Text("\(failure.key.displayName) key failed")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Button {
+                keyHealth.dismissAlert()
+                onOpenAccounts()
+            } label: {
+                Text("Open Accounts")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .frame(height: 20)
+                    .background(Color.red, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            Button {
+                keyHealth.dismissAlert()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss key alert")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 7)
+        .frame(height: 30)
+        .background(.black, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(Color.red.opacity(0.85), lineWidth: 1.5)
+        }
+        .fixedSize()
     }
 }
 

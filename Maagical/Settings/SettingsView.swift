@@ -113,10 +113,21 @@ struct SettingsView: View {
     }
 
     private func row(_ tab: SettingsTab) -> some View {
-        Label {
-            Text(tab.title)
-        } icon: {
-            SettingsIcon(tab: tab)
+        let hasAlert = tab == .accounts && container.keyHealth.hasFailures
+        return HStack(spacing: 6) {
+            Label {
+                Text(tab.title)
+            } icon: {
+                SettingsIcon(tab: tab)
+            }
+            if hasAlert {
+                Spacer(minLength: 4)
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white, .red)
+                    .help(container.keyHealth.headline)
+                    .accessibilityLabel("API key failed")
+            }
         }
         .tag(tab)
     }

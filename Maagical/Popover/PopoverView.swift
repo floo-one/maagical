@@ -17,6 +17,7 @@ struct PopoverView: View {
         let state = PanelState(container.panelInput)
         VStack(alignment: .leading, spacing: 12) {
             TopSlotView(slot: state.top, controller: controller)
+            SpeedCardView()
             TilesView()
             MeetingCardView(controller: controller)
             HistoryRowView(controller: controller)
@@ -145,7 +146,10 @@ private struct CardView: View {
                         .frame(width: 24, height: 24)
                         .accessibilityHidden(true)
                 } else if isProblem {
-                    Image(systemName: card.tone == .setup ? "exclamationmark.triangle" : "xmark.octagon")
+                    let symbol = card.actions.contains(.openAccounts)
+                        ? "exclamationmark.triangle.fill"
+                        : (card.tone == .setup ? "exclamationmark.triangle" : "xmark.octagon")
+                    Image(systemName: symbol)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(tone)
                 }
@@ -174,7 +178,14 @@ private struct CardView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(tone.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        .background(tone.opacity(isProblem && card.tone == .failure ? 0.16 : 0.12),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            if isProblem && card.tone == .failure {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(tone.opacity(0.42), lineWidth: 1)
+            }
+        }
     }
 
     @ViewBuilder
@@ -234,6 +245,7 @@ enum PanelActions {
         case .resume: return "Resume"
         case .grantAccessibility, .read(.grantAccessibility): return "Grant access"
         case .openMicrophoneSettings, .dictation(.openMicrophoneSettings): return "Open Microphone settings"
+        case .openAccounts: return "Fix in Accounts"
         case .read(.openKeys), .dictation(.openKeys): return "Open Settings > Accounts"
         case .read(.readOriginal): return "Read original instead"
         case .dictation(.retry): return "Retry"
@@ -264,6 +276,7 @@ enum PanelActions {
         case .pause, .resume: container.session.togglePause()
         case .grantAccessibility, .read(.grantAccessibility): NSWorkspace.shared.open(Accessibility.settingsURL)
         case .openMicrophoneSettings, .dictation(.openMicrophoneSettings): NSWorkspace.shared.open(Microphone.settingsURL)
+        case .openAccounts: container.openAccountsSettings()
         case .read(.openKeys), .dictation(.openKeys): container.presentSettings(tab: .accounts)
         case .read(.readOriginal): container.session.readOriginal()
         case .dictation(.retry): container.dictation.retry()
