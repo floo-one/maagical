@@ -19,6 +19,10 @@ menu bar position come along; macOS asks once more for Accessibility and the mic
 - **Says when another app blocks the shortcuts.** While an app holds secure keyboard input (a
   password field in Chrome, sometimes stuck on after it), no shortcut reaches Maagical. The menu
   bar icon turns into a lock and the panel names the app and how to free the keys.
+- **Language and names to expect in Transcribe File.** Pick the recording's language (German,
+  English, French, Spanish, Italian, Dutch, or Detect automatically) and list names, companies or
+  terms to expect; your saved vocabulary terms are added automatically and sent to ElevenLabs
+  Scribe (key terms) and Groq Whisper (prompt).
 
 ### Changed
 - **New name and icon.** VibeFlow is now Maagical: Maag, the author's surname, plus magical. The

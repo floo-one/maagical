@@ -45,6 +45,17 @@ public enum ModelOptions {
         ModelOption("it-IT", "Italian"),
     ]
 
+    /// Languages offered in Transcribe File ("" = detect automatically). BCP-47 tags keep
+    /// Apple on-device on the right regional model while Whisper and Scribe take the ISO subtag.
+    public static let fileTranscriptionLanguages = [
+        ModelOption("de-DE", "German"),
+        ModelOption("en-US", "English"),
+        ModelOption("fr-FR", "French"),
+        ModelOption("es-ES", "Spanish"),
+        ModelOption("it-IT", "Italian"),
+        ModelOption("nl-NL", "Dutch"),
+    ]
+
     /// "" turns cleanup off.
     public static let cleanupOff = ""
     public static let cleanup = [

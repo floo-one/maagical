@@ -43,8 +43,8 @@ public final class OpenAITranscriber: Transcriber {
     /// File transcription (design D5): every segment with its times (relative to `audio`), text
     /// and no-speech probability, so the job can offset times by the piece's start and drop
     /// silent segments. Same request, same failure mapping as `transcribe`.
-    public func transcribeSegments(_ audio: RecordedAudio, language: String?) async throws -> [WhisperSegment] {
-        let body = try await verboseJSON(audio, language: language)
+    public func transcribeSegments(_ audio: RecordedAudio, language: String?, prompt: String?) async throws -> [WhisperSegment] {
+        let body = try await verboseJSON(audio, language: language, prompt: prompt)
         guard let decoded = try? JSONDecoder().decode(VerboseJSON.self, from: body) else {
             throw TranscriptionFailure.malformed
         }
@@ -56,11 +56,11 @@ public final class OpenAITranscriber: Transcriber {
     }
 
     /// Sends the request and returns the 200 body; every other outcome becomes a TranscriptionFailure.
-    private func verboseJSON(_ audio: RecordedAudio, language: String?) async throws -> Data {
+    private func verboseJSON(_ audio: RecordedAudio, language: String?, prompt: String? = nil) async throws -> Data {
         let key = apiKey()
         if keyRequired && key == nil { throw TranscriptionFailure.unauthorized }
         let request = Self.buildRequest(audio: audio, language: language, model: model, baseURL: baseURL, apiKey: key,
-                                        timeout: requestTimeout)
+                                        timeout: requestTimeout, prompt: prompt)
 
         let response: HTTPResponse
         do {
@@ -91,7 +91,7 @@ public final class OpenAITranscriber: Transcriber {
     }
 
     static func buildRequest(audio: RecordedAudio, language: String?, model: String, baseURL: URL, apiKey: String?,
-                             timeout: TimeInterval = OpenAITranscriber.timeout) -> URLRequest {
+                             timeout: TimeInterval = OpenAITranscriber.timeout, prompt: String? = nil) -> URLRequest {
         let boundary = "maagical-\(UUID().uuidString)"
         var request = URLRequest(url: baseURL.appendingPathComponent("audio/transcriptions"))
         request.httpMethod = "POST"
@@ -107,6 +107,7 @@ public final class OpenAITranscriber: Transcriber {
         field("response_format", "verbose_json")
         field("temperature", "0")
         if let code = language.flatMap(isoLanguage) { field("language", code) }
+        if let prompt, !prompt.isEmpty { field("prompt", prompt) }
         body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
         body.append(audio.wav)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))

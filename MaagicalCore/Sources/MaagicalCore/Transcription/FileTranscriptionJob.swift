@@ -138,7 +138,7 @@ public final class FileTranscriptionJob {
             guard info.duration <= AudioFileDecoder.maxDuration else { throw AudioFileError.tooLong(seconds: info.duration) }
             let options = FileTranscriptionOptions(
                 speakers: request.options.speakers, language: request.options.language,
-                multichannel: request.options.multichannel && info.channels >= 2)
+                multichannel: request.options.multichannel && info.channels >= 2, terms: request.options.terms)
 
             var outcome: Outcome
             if request.kind == .call, let call = engines.call {
@@ -196,6 +196,7 @@ public final class FileTranscriptionJob {
 
     private func memo(_ request: Request, info: AudioFileInfo, engines: Engines, note: String?) async throws -> Outcome {
         let language = request.options.language
+        let prompt = TranscriptionHints.whisperPrompt(request.options.terms)
         guard let groq = engines.pieces else {
             guard let onDevice = engines.onDevice else {
                 throw TranscriptionFailure.unavailable("Add a Groq key in Settings > Accounts, or install the on-device model")
@@ -221,7 +222,7 @@ public final class FileTranscriptionJob {
             }
             let audio = try await Self.read(decoded, piece)
             do {
-                let result = try await transcribePiece(groq, audio, language: language)
+                let result = try await transcribePiece(groq, audio, language: language, prompt: prompt)
                 segments += NoSpeech.keptSegments(result).map {
                     SpeakerSegment(speaker: nil, start: piece.start + $0.start, end: piece.start + $0.end, text: $0.text)
                 }
@@ -249,12 +250,13 @@ public final class FileTranscriptionJob {
 
     /// One piece with the retry rules: 429 waits 30, 60, 120 s (R1); any other failure after the
     /// first piece is retried once; 401 never retries.
-    private func transcribePiece(_ groq: any PieceTranscriber, _ audio: RecordedAudio, language: String?) async throws -> [WhisperSegment] {
+    private func transcribePiece(_ groq: any PieceTranscriber, _ audio: RecordedAudio, language: String?,
+                                 prompt: String?) async throws -> [WhisperSegment] {
         var backoff = Self.rateLimitBackoff[...]
         var retriedOnce = false
         while true {
             do {
-                return try await groq.transcribeSegments(audio, language: language)
+                return try await groq.transcribeSegments(audio, language: language, prompt: prompt)
             } catch TranscriptionFailure.rateLimited {
                 guard let wait = backoff.popFirst() else { throw TranscriptionFailure.rateLimited }
                 setPhase(.waitingForRateLimit(seconds: Int(wait.components.seconds)))
