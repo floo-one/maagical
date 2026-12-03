@@ -98,6 +98,12 @@ struct KeyValidatorTests {
         let invalid = await KeyValidator.validate(key: .elevenLabs, value: "xi-bad", http: http)
         #expect(invalid == .invalid(reason: "Invalid API key"))
 
+        // Malformed prefix returns HTTP 400 (not 401) from ElevenLabs.
+        http.status = 400
+        http.body = Data(#"{"detail":{"type":"authentication_error","code":"invalid_api_key","message":"API key must start with 'sk_'.","status":"invalid_api_key_prefix"}}"#.utf8)
+        let badPrefix = await KeyValidator.validate(key: .elevenLabs, value: "ELEVENLABS_API_KEY=sk_bad", http: http)
+        #expect(badPrefix == .invalid(reason: "API key must start with 'sk_'."))
+
         http.status = 500
         http.body = Data()
         let serverError = await KeyValidator.validate(key: .elevenLabs, value: "xi-bad", http: http)

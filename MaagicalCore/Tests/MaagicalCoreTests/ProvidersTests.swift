@@ -186,6 +186,26 @@ struct ElevenLabsStreamTests {
         #expect(result.failure == .other("HTTP 400"))
     }
 
+    @Test func http400WithInvalidAPIKeyPrefixIsUnauthorized() async {
+        let h = ElevenLabsHarness()
+        h.client.status = 400
+        h.client.lines = [
+            #"{"detail":{"type":"authentication_error","code":"invalid_api_key","message":"API key must start with 'sk_'.","status":"invalid_api_key_prefix"}}"#,
+        ]
+        let result = await h.collect(h.provider.speak(SpeechRequest(text: "x", voiceID: "v")))
+        #expect(result.failure == .unauthorized)
+    }
+
+    @Test func http400WithDetailMessageIncludesTheReason() async {
+        let h = ElevenLabsHarness()
+        h.client.status = 400
+        h.client.lines = [
+            #"{"detail":{"status":"voice_not_found","message":"A voice for the voice_id v was not found."}}"#,
+        ]
+        let result = await h.collect(h.provider.speak(SpeechRequest(text: "x", voiceID: "v")))
+        #expect(result.failure == .other("HTTP 400: A voice for the voice_id v was not found."))
+    }
+
     @Test func okWithNoAudioLinesIsEmptyResponse() async {
         let h = ElevenLabsHarness()
         h.client.lines = ["{\"alignment\":null}"]
@@ -233,6 +253,35 @@ struct ElevenLabsStreamTests {
         let result = await h.collect(playback)
         #expect(result.failure == nil)
         #expect(!result.events.contains(.finished))
+    }
+
+    @Test func http401ReturnsUnauthorizedEvenIfErrorBodyStreamThrows() async {
+        let h = ElevenLabsHarness()
+        h.client.status = 401
+        h.client.linesBeforeError = 0
+        h.client.error = URLError(.networkConnectionLost)
+        let result = await h.collect(h.provider.speak(SpeechRequest(text: "x", voiceID: "v")))
+        #expect(result.failure == .unauthorized)
+    }
+
+    @Test func playbackWaitFailureAfterAudioReportsConnectionLostForFallback() async {
+        struct AudioErr: LocalizedError { var errorDescription: String? { "output lost" } }
+        let h = ElevenLabsHarness()
+        h.client.lines = [ElevenLabsHarness.line(samples: 240, characters: ["A", "b", "c"], startTimes: [0.0, 0.5, 1.0])]
+        h.player.playedSeconds = 0.6
+        h.player.waitError = AudioErr()
+        let result = await h.collect(h.provider.speak(SpeechRequest(text: "Abc", voiceID: "v", startOffset: 5)))
+        #expect(result.failure == .connectionLost(lastPlayedOffset: 6))
+        #expect(!result.events.contains(.finished))
+    }
+
+    @Test func audioPrepareFailureReportsAudioOutputWithoutCallingElevenLabs() async {
+        struct AudioErr: LocalizedError { var errorDescription: String? { "no output device" } }
+        let h = ElevenLabsHarness()
+        h.player.prepareError = AudioErr()
+        let result = await h.collect(h.provider.speak(SpeechRequest(text: "Hi", voiceID: "v")))
+        #expect(result.failure == .other("audio output: no output device"))
+        #expect(h.client.requests.isEmpty)
     }
 }
 
@@ -365,5 +414,24 @@ struct ElevenLabsTextStreamTests {
         stream.setSpeed(1.8)
         #expect(abs((player.rates.last ?? 0) - 1.5) < 0.0001)
         stream.cancel()
+    }
+
+    @Test func audioPrepareFailureClosesSocketAndReportsAudioOutput() async {
+        struct AudioErr: LocalizedError { var errorDescription: String? { "no output device" } }
+        player.prepareError = AudioErr()
+        let stream = provider.beginStream(request)
+        await #expect(throws: SpeechFailure.other("audio output: no output device")) { for try await _ in stream.events {} }
+        #expect(socket.closed)
+    }
+
+    @Test func playbackWaitFailureInStreamRestartsOnFallbackRatherThanSkippingAhead() async throws {
+        struct AudioErr: LocalizedError { var errorDescription: String? { "output lost" } }
+        player.waitError = AudioErr()
+        let stream = provider.beginStream(request)
+        socket.serve(FakeWebSocket.audio(240, chars: ["H", "i"]))
+        socket.serve(#"{"isFinal":true}"#)
+        await #expect(throws: SpeechFailure.other("audio output: output lost")) {
+            for try await _ in stream.events {}
+        }
     }
 }

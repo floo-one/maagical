@@ -76,7 +76,7 @@ final class RemoteCatalogs {
                         voices = Self.premadeVoices
                         voicesState = .limited("This key can read aloud but can't list your voices. In ElevenLabs, edit the key and enable Voices: Read to see your full library.")
                         onKeySuccess?(.elevenLabs)
-                    } else if status == 401 || status == 403 {
+                    } else if ElevenLabsError.isAuthError(status: status, data: data) {
                         let reason = message ?? "ElevenLabs rejected this key"
                         voicesState = .failed(reason)
                         onKeyFailure?(.elevenLabs, reason)

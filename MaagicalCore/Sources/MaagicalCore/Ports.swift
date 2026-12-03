@@ -185,7 +185,8 @@ public protocol AudioPlayer: AnyObject {
     var playedSeconds: Double { get }
     var isPlaying: Bool { get }
     /// Resolves once every scheduled buffer has been rendered (or after `stop()`).
-    func waitUntilDone() async
+    /// Throws if audio output failed and could not recover so the session can fall back.
+    func waitUntilDone() async throws
     /// Stops immediately and drops every scheduled buffer.
     func stop()
     /// Holds playback; buffers scheduled meanwhile wait. Cleared by `resume()` and `stop()`.
