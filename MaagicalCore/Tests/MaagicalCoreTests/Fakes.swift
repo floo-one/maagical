@@ -163,11 +163,19 @@ final class FakeAudioPlayer: AudioPlayer {
     private(set) var resumeCount = 0
     var playedSeconds: Double = 0
     private(set) var isPlaying = false
+    var prepareError: Error?
+    var waitError: Error?
 
-    func prepare() throws { prepared = true }
+    func prepare() throws {
+        if let prepareError { throw prepareError }
+        prepared = true
+    }
     func schedule(pcm16: Data) { scheduled.append(pcm16); isPlaying = true }
     func setRate(_ rate: Double) { rates.append(rate) }
-    func waitUntilDone() async { isPlaying = false }
+    func waitUntilDone() async throws {
+        isPlaying = false
+        if let waitError { throw waitError }
+    }
     func stop() { stopCount += 1; isPlaying = false; scheduled.removeAll() }
     func pause() { pauseCount += 1 }
     func resume() { resumeCount += 1 }

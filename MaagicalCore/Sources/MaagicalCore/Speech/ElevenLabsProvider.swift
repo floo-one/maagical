@@ -173,6 +173,7 @@ final class ElevenLabsTextStream: StreamingSpeech {
             try player.prepare()
             player.setRate(playerRate)
         } catch {
+            connection.close()
             fail(.other("audio output: \(error.localizedDescription)"))
             return
         }
@@ -195,7 +196,13 @@ final class ElevenLabsTextStream: StreamingSpeech {
                 guard let self, !self.cancelled else { return }
                 guard self.receivedAudio else { throw SpeechFailure.emptyResponse }
                 if let pcm = self.capture.result { self.onGeneration?(pcm) }
-                await self.player.waitUntilDone()
+                do {
+                    try await self.player.waitUntilDone()
+                } catch {
+                    // The WebSocket alignment tracks received (not played) characters, so restart
+                    // on Apple voice rather than resuming past sentences that never played.
+                    throw SpeechFailure.other("audio output: \(error.localizedDescription)")
+                }
                 guard !self.cancelled else { return }
                 self.continuation.yield(.finished)
                 self.continuation.finish()
@@ -292,6 +299,51 @@ final class ElevenLabsTextStream: StreamingSpeech {
     }
 }
 
+/// Maps ElevenLabs HTTP error responses (status + JSON body) to `SpeechFailure` and auth rejections.
+public enum ElevenLabsError {
+    private struct Body: Decodable {
+        struct Detail: Decodable {
+            let type: String?
+            let code: String?
+            let status: String?
+            let message: String?
+        }
+        let detail: Detail?
+        let message: String?
+    }
+
+    /// True when ElevenLabs rejected the API key itself (401/403, or HTTP 400 for a malformed prefix).
+    public static func isAuthError(status: Int, data: Data) -> Bool {
+        if status == 401 || status == 403 { return true }
+        guard let parsed = try? JSONDecoder().decode(Body.self, from: data) else { return false }
+        let d = parsed.detail
+        return isAuthFields(type: d?.type, code: d?.code, status: d?.status)
+    }
+
+    static func classify(status: Int, body: String) -> SpeechFailure {
+        if status == 401 || status == 403 { return .unauthorized }
+        if let data = body.data(using: .utf8),
+           let parsed = try? JSONDecoder().decode(Body.self, from: data) {
+            let d = parsed.detail
+            if isAuthFields(type: d?.type, code: d?.code, status: d?.status) {
+                return .unauthorized
+            }
+            if let message = d?.message ?? parsed.message, !message.isEmpty {
+                return .other("HTTP \(status): \(message)")
+            }
+        }
+        return .other("HTTP \(status)")
+    }
+
+    private static func isAuthFields(type: String?, code: String?, status: String?) -> Bool {
+        if type?.lowercased() == "authentication_error" { return true }
+        let tags = [code, status].compactMap { $0?.lowercased() }
+        return tags.contains {
+            $0 == "invalid_api_key" || $0 == "invalid_api_key_prefix" || $0 == "unauthorized"
+        }
+    }
+}
+
 // MARK: - Playback
 
 @MainActor
@@ -328,14 +380,24 @@ final class ElevenLabsPlayback: SpeechPlayback {
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                try self.player.prepare()
-                self.player.setRate(self.currentPlayerRate)
+                do {
+                    try self.player.prepare()
+                    self.player.setRate(self.currentPlayerRate)
+                } catch {
+                    throw SpeechFailure.other("audio output: \(error.localizedDescription)")
+                }
                 let response = try await client.stream(urlRequest)
                 guard !self.cancelled else { return }
-                switch response.status {
-                case 200: break
-                case 401, 403: throw SpeechFailure.unauthorized
-                default: throw SpeechFailure.other("HTTP \(response.status)")
+                if response.status != 200 {
+                    if response.status == 401 || response.status == 403 { throw SpeechFailure.unauthorized }
+                    var body = ""
+                    for try await line in response.lines {
+                        guard !self.cancelled else { return }
+                        if !body.isEmpty { body += "\n" }
+                        body += line
+                        if body.utf8.count >= 4_096 { break }
+                    }
+                    throw ElevenLabsError.classify(status: response.status, body: body)
                 }
                 let decoder = JSONDecoder()
                 for try await line in response.lines {
@@ -358,7 +420,7 @@ final class ElevenLabsPlayback: SpeechPlayback {
                 guard !self.cancelled else { return }
                 guard self.receivedAudio else { throw SpeechFailure.emptyResponse }
                 if let pcm = self.capture.result { self.onGeneration?(pcm) }
-                await self.player.waitUntilDone()
+                try await self.player.waitUntilDone()
                 guard !self.cancelled else { return }
                 self.continuation.yield(.finished)
                 self.continuation.finish()

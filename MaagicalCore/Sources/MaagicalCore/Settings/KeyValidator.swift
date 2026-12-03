@@ -48,14 +48,19 @@ public enum KeyValidator {
             if key == .elevenLabs, parsed.status == "missing_permissions" {
                 return .valid
             }
-            let message = parsed.message?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let message, !message.isEmpty {
-                return .invalid(reason: message)
-            }
-            return .invalid(reason: "\(key.displayName) rejected this key")
+            return .invalid(reason: rejectionReason(parsed.message, for: key))
+        case 400 where key == .elevenLabs && ElevenLabsError.isAuthError(status: response.status, data: response.body):
+            let parsed = parseError(response.body)
+            return .invalid(reason: rejectionReason(parsed.message, for: key))
         default:
             return .skipped
         }
+    }
+
+    private static func rejectionReason(_ raw: String?, for key: SecretKey) -> String {
+        let message = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let message, !message.isEmpty { return message }
+        return "\(key.displayName) rejected this key"
     }
 
     static func buildRequest(
