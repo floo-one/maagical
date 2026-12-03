@@ -68,6 +68,13 @@ struct KeyHealthTests {
         #expect(!health.hasFailures)
         #expect(health.recentAlert == nil)
     }
+
+    @Test func everyAPIKeyExposesDirectHTTPSGenerationURL() {
+        #expect(SecretKey.elevenLabs.apiKeyURL?.absoluteString == "https://elevenlabs.io/app/developers/api-keys")
+        #expect(SecretKey.anthropic.apiKeyURL?.absoluteString == "https://platform.claude.com/settings/keys")
+        #expect(SecretKey.groq.apiKeyURL?.absoluteString == "https://console.groq.com/keys")
+        #expect(SecretKey.googleRefreshToken.apiKeyURL == nil)
+    }
 }
 
 @Suite("KeyValidator")

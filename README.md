@@ -67,8 +67,8 @@ Each key is optional. Add them in Settings > Accounts; they are stored in your l
 
 | Key | Enables | Without it |
 |---|---|---|
-| [ElevenLabs](https://elevenlabs.io/app/settings/api-keys) (free allowance) | The natural reading voice | The best installed Apple voice |
-| [Anthropic](https://console.anthropic.com/settings/keys) (pay as you go) | Smart read and ask back | No smart read |
+| [ElevenLabs](https://elevenlabs.io/app/developers/api-keys) (free allowance) | The natural reading voice | The best installed Apple voice |
+| [Anthropic](https://platform.claude.com/settings/keys) (pay as you go) | Smart read and ask back | No smart read |
 | [Groq](https://console.groq.com/keys) (free tier) | Dictation with cleanup, ask back | macOS 26: Apple's on-device recognizer, no cleanup. macOS 15: no dictation |
 
 With no keys at all you still get reading with an Apple voice, plus dictation on macOS 26.
