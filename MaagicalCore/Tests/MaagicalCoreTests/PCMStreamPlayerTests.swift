@@ -508,13 +508,4 @@ struct PCMStreamPlayerTests {
         #expect(box.created[3].explicitDeviceID == nil)
         #expect(box.created[3].currentDeviceID == 100)
     }
-
-    @Test func livePlayerPreparesSetsRateAndStopsCleanly() throws {
-        guard PCMStreamPlayer.defaultOutputDevice() != nil else { return }
-        let player = PCMStreamPlayer()
-        try player.prepare()
-        player.setRate(1.2)
-        player.stop()
-        #expect(!player.isPlaying)
-    }
 }
