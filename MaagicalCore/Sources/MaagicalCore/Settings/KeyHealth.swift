@@ -22,6 +22,16 @@ extension SecretKey {
         case .googleRefreshToken: return "Meetings"
         }
     }
+
+    /// Direct URL to create or manage this provider's API key; nil for OAuth tokens.
+    public var apiKeyURL: URL? {
+        switch self {
+        case .elevenLabs: URL(string: "https://elevenlabs.io/app/developers/api-keys")
+        case .anthropic: URL(string: "https://platform.claude.com/settings/keys")
+        case .groq: URL(string: "https://console.groq.com/keys")
+        case .googleRefreshToken: nil
+        }
+    }
 }
 
 /// A recorded authentication failure for one stored API key.

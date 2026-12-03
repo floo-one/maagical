@@ -18,9 +18,9 @@ struct AccountsPane: View {
                 failureBanner
             }
             Section("API keys") {
-                keyField("ElevenLabs", hint: "Used by Read and Smart Read", text: $elevenLabs, key: .elevenLabs)
-                keyField("Anthropic", hint: "Used by Smart Read", text: $anthropic, key: .anthropic)
-                keyField("Groq", hint: "Used by Dictation", text: $groq, key: .groq)
+                keyField(.elevenLabs, text: $elevenLabs)
+                keyField(.anthropic, text: $anthropic)
+                keyField(.groq, text: $groq)
                 HStack {
                     if container.keyHealth.isCheckingAny {
                         ProgressView().controlSize(.small)
@@ -80,18 +80,22 @@ struct AccountsPane: View {
         .listRowBackground(Color.red.opacity(0.10))
     }
 
-    private func keyField(_ service: String, hint: String, text: Binding<String>, key: SecretKey) -> some View {
+    private func keyField(_ key: SecretKey, text: Binding<String>) -> some View {
         let state = container.keyHealth.state(for: key)
+        let service = key.displayName
         return VStack(alignment: .leading, spacing: 6) {
             LabeledContent {
                 HStack(spacing: 8) {
                     SecureField(service, text: text, prompt: Text("API key"))
                         .labelsHidden()
                     statusBadge(for: key, state: state)
+                    if let url = key.apiKeyURL {
+                        keyLink(for: service, url: url)
+                    }
                 }
             } label: {
                 Text(service)
-                Text(hint)
+                Text("Used by \(key.usedBy)")
             }
             if case .failed(let failure) = state {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -110,6 +114,19 @@ struct AccountsPane: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private func keyLink(for service: String, url: URL) -> some View {
+        Link(destination: url) {
+            HStack(spacing: 3) {
+                Text("Get key")
+                Image(systemName: "arrow.up.right")
+                    .font(.caption2.weight(.semibold))
+            }
+        }
+        .fixedSize()
+        .help("Open \(service) API keys (\(url.host() ?? url.absoluteString))")
+        .accessibilityLabel("Get \(service) API key")
     }
 
     @ViewBuilder
