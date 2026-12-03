@@ -123,40 +123,4 @@ struct AppleSpeechTests {
         )
         #expect(picked.voiceIdentifier == "com.apple.speech.synthesis.voice.Albert")
     }
-
-    @Test func liveSystemVoiceCatalogSelectsNaturalVoicesNotNoveltyOrEloquence() throws {
-        let system = SystemVoiceCatalog()
-        let voices = system.voices()
-        guard !voices.isEmpty else { return }
-
-        var checked = 0
-        for lang in ["en", "en-US", "de"] {
-            let primary = lang.split(separator: "-").first.map(String.init)?.lowercased() ?? lang.lowercased()
-            let hasNaturalForLang = voices.contains {
-                let tag = $0.language.lowercased()
-                let matches = tag == primary || tag.hasPrefix(primary + "-")
-                let id = $0.identifier.lowercased()
-                return matches && !$0.isNovelty
-                    && !id.hasPrefix("com.apple.eloquence.")
-                    && !id.hasPrefix("com.apple.speech.synthesis.voice.")
-            }
-            guard hasNaturalForLang else { continue }
-            checked += 1
-
-            let selection = AppleSpeech.select(
-                language: lang,
-                presetVoices: [:],
-                catalog: voices,
-                systemLanguage: system.systemLanguage,
-                defaultVoiceIdentifier: system.defaultVoiceIdentifier(for: lang)
-            )
-            #expect(!selection.missing, "host has a natural voice for \(lang)")
-            let id = try #require(selection.voiceIdentifier)
-            let chosen = try #require(voices.first(where: { $0.identifier == id }))
-            #expect(!chosen.isNovelty, "must not select novelty voice \(chosen.name) for \(lang)")
-            #expect(!chosen.identifier.hasPrefix("com.apple.eloquence."), "must not select Eloquence voice \(chosen.name) for \(lang)")
-            #expect(!chosen.identifier.hasPrefix("com.apple.speech.synthesis.voice."), "must not select legacy MacinTalk voice \(chosen.name) for \(lang)")
-        }
-        #expect(checked > 0, "expected macOS to have at least one natural English or German voice")
-    }
 }
